@@ -26,10 +26,7 @@ import ProofRail from "@/components/ProofRail";
 type Flash = { id: number; text: string; kind: "level" | "bonus" | "mission" | "income" };
 
 export default function Dashboard({ initial }: { initial: PublicState }) {
-  const sessionRef = useRef<FactorySession | null>(null);
-  if (!sessionRef.current) {
-    sessionRef.current = createSession(initial);
-  }
+  const [session] = useState<FactorySession>(() => createSession(initial));
 
   const [state, setState] = useState<PublicState>(initial);
   const [auto, setAuto] = useState(true);
@@ -86,7 +83,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
   useEffect(() => {
     const saved = loadPersistedState();
     if (saved) {
-      const next = sessionRef.current!.hydrate(saved);
+      const next = session.hydrate(saved);
       prevRef.current = {
         commandLevel: next.commandLevel,
         questsCompleted: next.questsCompleted ?? 0,
@@ -94,10 +91,13 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
         lifetimeRevenue: next.lifetimeRevenue ?? 0,
         nextIncomeGoal: next.nextIncomeGoal,
       };
+      // Hydrating from localStorage must happen after mount: reading it during
+      // render would diverge from the server-rendered HTML and break hydration.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setState(next);
     }
     setHydrated(true);
-  }, []);
+  }, [session]);
 
   useEffect(() => {
     if (!flash) return;
@@ -119,11 +119,11 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
     if (!auto || !hydrated) return;
     const id = window.setInterval(() => {
       startTransition(() => {
-        apply(sessionRef.current!.tick());
+        apply(session.tick());
       });
     }, tickMs);
     return () => window.clearInterval(id);
-  }, [auto, apply, hydrated, tickMs]);
+  }, [auto, apply, hydrated, session, tickMs]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -134,25 +134,25 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
       const key = e.key.toLowerCase();
       if (key === "t") {
         e.preventDefault();
-        apply(sessionRef.current!.tick());
+        apply(session.tick());
       } else if (key === "a") {
         e.preventDefault();
         setAuto((v) => !v);
       } else if (key === "r" && e.shiftKey) {
         e.preventDefault();
         clearPersistedState();
-        apply(sessionRef.current!.reset());
+        apply(session.reset());
       } else if (key === "1" || key === "2" || key === "3") {
         const factory = state.factories[Number(key) - 1];
         if (factory?.unlocked) {
           e.preventDefault();
-          apply(sessionRef.current!.selectFactory(factory.id));
+          apply(session.selectFactory(factory.id));
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [apply, hydrated, state.factories]);
+  }, [apply, hydrated, session, state.factories]);
 
   return (
     <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6 md:px-6 md:py-8">
@@ -236,7 +236,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
           <button
             type="button"
             className="border border-[var(--line)] px-3 py-1.5 text-[var(--amber)] hover:bg-white/5"
-            onClick={() => apply(sessionRef.current!.tick())}
+            onClick={() => apply(session.tick())}
             title="Manual tick (T)"
           >
             TICK
@@ -246,7 +246,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
             className="border border-[var(--magenta)]/40 px-3 py-1.5 text-[var(--magenta)] hover:bg-white/5"
             onClick={() => {
               clearPersistedState();
-              apply(sessionRef.current!.reset());
+              apply(session.reset());
             }}
             title="Reset run (Shift+R)"
           >
@@ -262,7 +262,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
             type="button"
             disabled={!factory.unlocked}
             onClick={() =>
-              factory.unlocked && apply(sessionRef.current!.selectFactory(factory.id))
+              factory.unlocked && apply(session.selectFactory(factory.id))
             }
             className={`min-w-[6.5rem] flex-1 border px-3 py-2 text-left transition ${
               factory.id === state.selectedFactoryId
@@ -315,7 +315,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
                   type="button"
                   className="border border-[var(--line)] px-2 py-1 hover:bg-white/5"
                   style={{ borderColor: fx?.color }}
-                  onClick={() => apply(sessionRef.current!.selectFactory(m.factoryId))}
+                  onClick={() => apply(session.selectFactory(m.factoryId))}
                 >
                   {fx?.bayLabel}: {m.title} · {m.progress}% · {formatUsd(m.revenueReward)}
                 </button>
@@ -341,7 +341,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
               ).length
             }
             hotkey={String(index + 1)}
-            onSelect={() => apply(sessionRef.current!.selectFactory(factory.id))}
+            onSelect={() => apply(session.selectFactory(factory.id))}
           />
         ))}
       </section>
@@ -382,7 +382,7 @@ export default function Dashboard({ initial }: { initial: PublicState }) {
                   blockers={getFunnelBlockers(state, mission.id)}
                   factoryLevel={selected?.level ?? 1}
                   onStart={() =>
-                    apply(sessionRef.current!.startMission(mission.id))
+                    apply(session.startMission(mission.id))
                   }
                 />
               ))}

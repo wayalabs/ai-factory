@@ -13,7 +13,6 @@ import type {
 } from "./types";
 
 declare global {
-  // eslint-disable-next-line no-var
   var __aiFactoryState: OrchestratorState | undefined;
 }
 
