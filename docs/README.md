@@ -5,7 +5,7 @@
 | [../README.md](../README.md) | Product README — badges, stack, diagram, snapshots |
 | [../LICENSE](../LICENSE) | Proprietary license |
 | [../openapi/factory-v0.yaml](../openapi/factory-v0.yaml) | Control plane + webhook OpenAPI |
-| [../../../docs/internal/ai-factory-production.md](../../../docs/internal/ai-factory-production.md) | Production bots / connectors plan |
+| [internal/ai-factory-production.md](./internal/ai-factory-production.md) | Production bots / connectors plan |
 | [snapshots/](./snapshots/) | Command-floor UI captures |
 
 ## Snapshot index

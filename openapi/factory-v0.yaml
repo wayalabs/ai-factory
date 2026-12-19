@@ -1,11 +1,14 @@
 openapi: 3.1.0
 info:
   title: AI Factory Control + Webhooks
-  version: 0.1.0
+  version: 0.2.0
   description: |
-    Phase 0 OpenAPI sketch for the production control plane.
-    Not wired yet — Phase 1 implements verify+persist; booking comes in Phase 3.
+    Control plane + webhook contract for AI Factory.
+    Phase 1: Stripe verify+persist. Phase 2: durable shadow runs, B2B drafts,
+    and human approval gates. Booking comes in Phase 3.
     TypeScript source of truth: `src/lib/factory/types-live.ts`.
+    Operator mutations require FACTORY_ADMIN_KEY (Bearer or x-factory-admin-key)
+    or CRON_SECRET.
 servers:
   - url: https://ai-factory-pink.vercel.app
     description: Production prototype
@@ -23,9 +26,14 @@ paths:
       tags: [state]
       summary: Server truth for the Factory floor
       operationId: getFactoryState
+      parameters:
+        - $ref: "#/components/parameters/factoryAdminKey"
       responses:
         "200":
-          description: Bays, crews, cash, lifetime, open runs (sandbox or live)
+          description: |
+            Unauthenticated visitors receive a sandbox-safe payload with empty
+            openRuns. Authenticated operators receive durable open runs, pending
+            approvals, and spend totals from Neon when configured.
           content:
             application/json:
               schema:
@@ -36,6 +44,15 @@ paths:
       tags: [runs]
       summary: Launch a funnel as a durable Run
       operationId: createFactoryRun
+      security:
+        - FactoryAdminKey: []
+        - CronSecret: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -49,25 +66,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CreateRunResponse"
+        "200":
+          description: Idempotent replay of an existing run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateRunResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "409":
-          description: Bay busy, locked role, or cash gate
+          description: FACTORY_MODE gate, live mode blocked, or funnel conflict
+        "429":
+          description: Daily spend cap / kill-switch
 
   /api/factory/runs/{runId}:
     get:
       tags: [runs]
       summary: Run detail + step timeline
       operationId: getFactoryRun
+      security:
+        - FactoryAdminKey: []
+        - CronSecret: []
       parameters:
         - $ref: "#/components/parameters/runId"
       responses:
         "200":
-          description: Run with steps
+          description: Run with steps and approvals
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/FactoryRunDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -76,6 +108,9 @@ paths:
       tags: [runs]
       summary: Human gate for a consequential step tool
       operationId: approveFactoryRunStep
+      security:
+        - FactoryAdminKey: []
+        - CronSecret: []
       parameters:
         - $ref: "#/components/parameters/runId"
       requestBody:
@@ -91,6 +126,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FactoryRunDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -101,6 +138,9 @@ paths:
       tags: [runs]
       summary: Cancel an open run
       operationId: cancelFactoryRun
+      security:
+        - FactoryAdminKey: []
+        - CronSecret: []
       parameters:
         - $ref: "#/components/parameters/runId"
       responses:
@@ -110,6 +150,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FactoryRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -197,6 +239,16 @@ paths:
           description: Invalid X-Shopify-Hmac-Sha256
 
 components:
+  securitySchemes:
+    FactoryAdminKey:
+      type: http
+      scheme: bearer
+      description: FACTORY_ADMIN_KEY. Also accepted as x-factory-admin-key.
+    CronSecret:
+      type: http
+      scheme: bearer
+      description: CRON_SECRET for scheduled workers.
+
   parameters:
     runId:
       name: runId
@@ -204,10 +256,22 @@ components:
       required: true
       schema:
         type: string
+    factoryAdminKey:
+      name: x-factory-admin-key
+      in: header
+      required: false
+      schema:
+        type: string
 
   responses:
     BadRequest:
       description: Invalid body
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid operator credentials
       content:
         application/json:
           schema:
@@ -280,9 +344,14 @@ components:
       properties:
         funnelId:
           type: string
-          example: ms-nc-flash
+          example: ms-hub-b2b-proposal
         mode:
           $ref: "#/components/schemas/FactoryMode"
+        idempotencyKey:
+          type: string
+        lead:
+          type: object
+          additionalProperties: true
 
     CreateRunResponse:
       type: object
@@ -335,6 +404,10 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/StepJob"
+            approvals:
+              type: array
+              items:
+                $ref: "#/components/schemas/Approval"
 
     StepJob:
       type: object
@@ -363,6 +436,26 @@ components:
             - succeeded
             - failed
             - cancelled
+        artifacts:
+          type: object
+          additionalProperties: true
+        idempotencyKey:
+          type: string
+
+    Approval:
+      type: object
+      required: [id, runId, stepId, createdAt]
+      properties:
+        id: { type: string }
+        runId: { type: string }
+        stepId: { type: string }
+        decision:
+          type: ["string", "null"]
+          enum: [approve, reject, null]
+        actor: { type: ["string", "null"] }
+        note: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: ["string", "null"], format: date-time }
 
     ProofEvent:
       type: object
@@ -440,7 +533,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/FactoryRun"
+        pendingApprovals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
         recentProofs:
           type: array
           items:
             $ref: "#/components/schemas/ProofEvent"
+        sandboxPlayable: { type: boolean }
+        configured: { type: boolean }
+        dailySpendCents: { type: integer }
+        dailySpendCapCents: { type: integer }

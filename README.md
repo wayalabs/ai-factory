@@ -12,14 +12,14 @@
 <p align="center">
   <a href="https://ai-factory-pink.vercel.app"><strong>Live demo</strong></a>
   ·
-  <a href="../../docs/internal/ai-factory-production.md">Production plan</a>
+  <a href="docs/internal/ai-factory-production.md">Production plan</a>
   ·
   <a href="openapi/factory-v0.yaml">OpenAPI</a>
 </p>
 
 <p align="center">
   <img alt="Status" src="https://img.shields.io/badge/status-prototype-39ff14?style=flat-square" />
-  <img alt="Phase" src="https://img.shields.io/badge/phase-1%20Neon%20%2B%20webhooks-00e5ff?style=flat-square" />
+  <img alt="Phase" src="https://img.shields.io/badge/phase-2%20shadow%20bots-00e5ff?style=flat-square" />
   <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=next.js" />
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" />
@@ -37,7 +37,7 @@
 2. **Run real-world income funnels** (intake → work → review → collect)
 3. **Book income** — cash + lifetime revenue is the score; XP only powers the crew
 
-Sandbox ticks simulate USD today. Phase 1+ wires Stripe webhooks into a **Proof rail**; live mode will book only from verified receipts.
+Sandbox ticks simulate USD for visitors. Phase 2 adds durable **shadow bots** for B2B lead-to-proposal drafts with human approval gates. Live mode will book only from verified receipts.
 
 ---
 
@@ -67,6 +67,7 @@ flowchart TB
     Crew["Room Crew agents"]
     Funnels["Income Funnels board"]
     Proof["Proof rail"]
+    Ops["Operator run panel"]
     Log["Orchestrator log"]
   end
 
@@ -78,9 +79,11 @@ flowchart TB
 
   subgraph Live["Phase 1+ live path"]
     Stripe["POST /api/hooks/stripe"]
+    Control["POST /api/factory/runs"]
     Neon[("Neon Postgres\nwayalabs")]
     Aliases["commerce_aliases"]
     Events["factory_webhook_events"]
+    Steps["factory_run_steps"]
   end
 
   Funnels -->|Launch| Session
@@ -93,16 +96,19 @@ flowchart TB
   Stripe --> Aliases --> Neon
   Stripe --> Events --> Neon
   Neon --> Proof
+  Ops --> Control --> Steps --> Neon
+  Neon --> Ops
 ```
 
 | Layer | Role |
 |---|---|
-| **Floor** | Neon ops HUD — bays, crew, funnels, proof rail, terminal log |
+| **Floor** | Neon ops HUD — bays, crew, funnels, proof rail, operator panel, terminal log |
 | **Engine** | Per-tab `createSession`; deterministic progress; unlock gating |
+| **Shadow bots** | Durable runs, draft-only workers, human approval gates |
 | **Webhooks** | Stripe signature verify → alias link → persist (no booking yet) |
 | **Neon** | CRM + Factory tables (`DATABASE_URL`, pooled) |
 
-Full production roadmap: [`docs/internal/ai-factory-production.md`](../../docs/internal/ai-factory-production.md).
+Full production roadmap: [`docs/internal/ai-factory-production.md`](docs/internal/ai-factory-production.md).
 
 ---
 
@@ -156,24 +162,27 @@ Progress saves to `localStorage` (`wayalabs-ai-factory-v4`).
 | Framework | Next.js 16 (App Router, Turbopack) |
 | UI | React 19 · Tailwind CSS 4 · Orbitron / Share Tech Mono |
 | Engine | TypeScript session orchestrator · Vitest |
-| Persistence | `localStorage` (sandbox) · Neon Postgres (live proofs / CRM) |
+| Persistence | `localStorage` (sandbox) · Neon Postgres (proofs, runs, approvals) |
 | Webhooks | Stripe HMAC verify · commerce-key alias graph |
+| Shadow bots | Draft-only B2B workers · human approval · daily spend cap |
 | Deploy | Vercel project `ai-factory` · `FACTORY_MODE=sandbox` |
 
 ```
-prototypes/ai-factory/
+ai-factory/
 ├── openapi/factory-v0.yaml          # Control plane + hooks contract
+├── db/migrations/                   # Phase 1 + Phase 2 Neon SQL
 ├── docs/snapshots/                  # Floor screenshots
 ├── src/
 │   ├── app/api/
-│   │   ├── factory/                 # Legacy tick API + /proofs
+│   │   ├── factory/                 # State, runs, proofs; guarded legacy POST
 │   │   └── hooks/stripe/            # Webhook ingress
 │   ├── components/
 │   │   ├── Dashboard.tsx            # Command floor
-│   │   └── ProofRail.tsx
+│   │   ├── ProofRail.tsx
+│   │   └── OperatorRunPanel.tsx     # Shadow run + approval UI
 │   └── lib/
 │       ├── engine/                  # Sandbox game loop
-│       └── factory/                 # Live types, ingest, commerce keys
+│       └── factory/                 # Auth, store, workers, ingest
 └── LICENSE                          # Proprietary
 ```
 
@@ -182,13 +191,13 @@ prototypes/ai-factory/
 ## Run
 
 ```bash
-cd prototypes/ai-factory
 npm install
 npm run dev
 ```
 
 ```bash
 npm test
+npm run typecheck
 npm run build
 ```
 
@@ -196,11 +205,26 @@ npm run build
 
 | Variable | Required | Notes |
 |---|---|---|
-| `DATABASE_URL` | Phase 1 proofs | Neon pooled URL (already on Vercel) |
+| `DATABASE_URL` | Phase 1+ | Neon pooled URL (already on Vercel) |
+| `FACTORY_MEMORY_STORE` | local only | Set `1` to run shadow APIs without Neon (never on Vercel) |
 | `FACTORY_MODE` | optional | `sandbox` (default) · `shadow` · `live` |
+| `FACTORY_ADMIN_KEY` | operator APIs | `Authorization: Bearer` or `x-factory-admin-key` |
+| `CRON_SECRET` | optional | Accepted as operator-equivalent for scheduled workers |
+| `FACTORY_DAILY_SPEND_CAP_CENTS` | optional | Default `5000`. Kill-switch when daily spend meets/exceeds cap |
+| `OPENAI_API_KEY` / `GROQ_API_KEY` | optional | LLM drafts; deterministic B2B fallback when unset |
 | `STRIPE_WEBHOOK_SECRET` | for Stripe | Point endpoint at `/api/hooks/stripe` |
 
-Sandbox play works with no env — each browser tab runs its own session.
+See [`.env.example`](./.env.example). Sandbox play works with no env — each browser tab runs its own session. Apply `db/migrations/` against Neon before shadow runs.
+
+### Phase 2 B2B shadow workflow
+
+1. Set `FACTORY_MODE=shadow` and `FACTORY_ADMIN_KEY`.
+2. Unlock the floor **Operator run & approval** panel with the admin key.
+3. Launch **HUB — B2B Lead-to-Proposal** (`ms-hub-b2b-proposal`): CRM/lead brief → proposal email draft → Stripe invoice/payment-link draft.
+4. The run pauses at `waiting_approval` before any send or charge.
+5. Approve or reject from the floor. Approval records actor/note/timestamp and still does **not** send or charge in Phase 2.
+
+Flash Drop (`ms-nc-flash`) is supported as a commerce shadow template with the same gates.
 
 ---
 
@@ -210,7 +234,13 @@ Sandbox play works with no env — each browser tab runs its own session.
 |---|---|---|
 | `GET` | `/api/factory/proofs` | Recent webhook receipts for the Proof rail |
 | `POST` | `/api/hooks/stripe` | Verify + persist Stripe events (allowlisted types) |
-| `GET/POST` | `/api/factory` | Optional tick/reset API (UI uses client session) |
+| `GET` | `/api/factory` | Read-only seed snapshot (UI uses client session) |
+| `POST` | `/api/factory` | Retired process-wide mutation; operator auth required, then `410` |
+| `GET` | `/api/factory/state` | Server truth for operators; sandbox-safe payload for visitors |
+| `POST` | `/api/factory/runs` | Create a durable B2B or Flash Drop run (auth, mode, spend, idempotency) |
+| `GET` | `/api/factory/runs/[id]` | Run + ordered steps + approvals |
+| `POST` | `/api/factory/runs/[id]/approve` | Approve or reject a `waiting_approval` draft |
+| `POST` | `/api/factory/runs/[id]/cancel` | Cancel an active run |
 
 Contracts: [`openapi/factory-v0.yaml`](./openapi/factory-v0.yaml) · types in [`src/lib/factory/`](./src/lib/factory/).
 
@@ -222,7 +252,7 @@ Contracts: [`openapi/factory-v0.yaml`](./openapi/factory-v0.yaml) · types in [`
 |---|---|
 | **0** Contract freeze (types + OpenAPI) | Done |
 | **1** Neon + Stripe persist + Proof rail | Done |
-| **2** Shadow bots (draft-only + approvals) | Next |
+| **2** Shadow bots (draft-only + approvals) | Done |
 | **3** First live CART Flash Drop (book on payment proof) | Planned |
 | **4** FORGE / HUB live rails | Planned |
 | **5** Multi-tenant productize | Planned |

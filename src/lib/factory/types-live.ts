@@ -122,6 +122,9 @@ export type FactoryRun = {
 export type CreateRunRequest = {
   funnelId: string;
   mode?: FactoryMode;
+  idempotencyKey?: string;
+  lead?: Record<string, unknown>;
+  input?: Record<string, unknown>;
 };
 
 export type CreateRunResponse = {

@@ -34,3 +34,19 @@ export type {
 export { createFactorySql, databaseUrl, factoryMode } from "./db";
 export { ingestProofEvent, listRecentProofs } from "./ingest";
 export { mapStripeEvent, verifyStripeWebhook } from "./stripe-webhook";
+export { authenticateOperator } from "./auth";
+export {
+  approveFactoryRun,
+  cancelFactoryRun,
+  createFactoryRun,
+  getFactoryStatePayload,
+  getRunDetail,
+} from "./control-plane";
+export { generateStructuredDraft } from "./llm";
+export {
+  createMemoryFactoryStore,
+  getFactoryStore,
+  setFactoryStoreForTests,
+} from "./store";
+export { FUNNEL_TEMPLATES, getFunnelTemplate } from "./templates";
+export { executeShadowStep } from "./workers";
