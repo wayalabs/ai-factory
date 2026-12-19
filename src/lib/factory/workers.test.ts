@@ -26,8 +26,9 @@ describe("B2B shadow workers", () => {
     expect(result.status).toBe("succeeded");
     expect(result.artifacts?.draftOnly).toBe(true);
     expect(result.artifacts?.kind).toBe("lead_brief");
-    const brief = result.artifacts?.brief as { company: string };
+    const brief = result.artifacts?.brief as { company: string; notes: string };
     expect(brief.company).toBe("Acme Logistics");
+    expect(brief.notes).toBe("");
   });
 
   it("pauses proposal email drafts at waiting_approval", async () => {

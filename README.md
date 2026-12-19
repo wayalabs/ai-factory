@@ -19,7 +19,7 @@
 
 <p align="center">
   <img alt="Status" src="https://img.shields.io/badge/status-prototype-39ff14?style=flat-square" />
-  <img alt="Phase" src="https://img.shields.io/badge/phase-2%20shadow%20bots-00e5ff?style=flat-square" />
+  <img alt="Phase" src="https://img.shields.io/badge/phase-3%20live%20connectors-00e5ff?style=flat-square" />
   <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=next.js" />
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" />
@@ -37,7 +37,7 @@
 2. **Run real-world income funnels** (intake → work → review → collect)
 3. **Book income** — cash + lifetime revenue is the score; XP only powers the crew
 
-Sandbox ticks simulate USD for visitors. Phase 2 adds durable **shadow bots** for B2B lead-to-proposal drafts with human approval gates. Live mode will book only from verified receipts.
+Sandbox ticks simulate USD for visitors. Phase 2 adds durable **shadow bots** for B2B lead-to-proposal drafts with human approval gates. Phase 3 adds real lead intake plus approval-gated Resend/Stripe execution; cash books only from verified Stripe receipts.
 
 ---
 
@@ -80,9 +80,13 @@ flowchart TB
   subgraph Live["Phase 1+ live path"]
     Stripe["POST /api/hooks/stripe"]
     Control["POST /api/factory/runs"]
+    Leads["POST /api/factory/leads"]
+    Resend["Resend live send"]
+    StripeInv["Stripe invoice"]
     Neon[("Neon Postgres\nwayalabs")]
     Aliases["commerce_aliases"]
     Events["factory_webhook_events"]
+    Ledger["factory_ledger_entries"]
     Steps["factory_run_steps"]
   end
 
@@ -95,8 +99,12 @@ flowchart TB
   Blockers --> Funnels
   Stripe --> Aliases --> Neon
   Stripe --> Events --> Neon
+  Stripe --> Ledger --> Neon
   Neon --> Proof
   Ops --> Control --> Steps --> Neon
+  Ops --> Leads --> Steps
+  Control -->|live approve| Resend
+  Control -->|live approve| StripeInv
   Neon --> Ops
 ```
 
@@ -105,7 +113,8 @@ flowchart TB
 | **Floor** | Neon ops HUD — bays, crew, funnels, proof rail, operator panel, terminal log |
 | **Engine** | Per-tab `createSession`; deterministic progress; unlock gating |
 | **Shadow bots** | Durable runs, draft-only workers, human approval gates |
-| **Webhooks** | Stripe signature verify → alias link → persist (no booking yet) |
+| **Live connectors** | Approval-gated Resend email + Stripe invoice; `waiting_proof` until payment |
+| **Webhooks** | Stripe signature verify → alias link → persist → ledger credit → complete `waiting_proof` runs |
 | **Neon** | CRM + Factory tables (`DATABASE_URL`, pooled) |
 
 Full production roadmap: [`docs/internal/ai-factory-production.md`](docs/internal/ai-factory-production.md).
@@ -174,15 +183,15 @@ ai-factory/
 ├── docs/snapshots/                  # Floor screenshots
 ├── src/
 │   ├── app/api/
-│   │   ├── factory/                 # State, runs, proofs; guarded legacy POST
-│   │   └── hooks/stripe/            # Webhook ingress
+│   │   ├── factory/                 # State, runs, leads, proofs; guarded legacy POST
+│   │   └── hooks/stripe/            # Webhook ingress + proof booking
 │   ├── components/
 │   │   ├── Dashboard.tsx            # Command floor
 │   │   ├── ProofRail.tsx
 │   │   └── OperatorRunPanel.tsx     # Shadow run + approval UI
 │   └── lib/
 │       ├── engine/                  # Sandbox game loop
-│       └── factory/                 # Auth, store, workers, ingest
+│       └── factory/                 # Auth, store, workers, connectors, ingest
 └── LICENSE                          # Proprietary
 ```
 
@@ -209,10 +218,15 @@ npm run build
 | `FACTORY_MEMORY_STORE` | local only | Set `1` to run shadow APIs without Neon (never on Vercel) |
 | `FACTORY_MODE` | optional | `sandbox` (default) · `shadow` · `live` |
 | `FACTORY_ADMIN_KEY` | operator APIs | `Authorization: Bearer` or `x-factory-admin-key` |
+| `FACTORY_LEAD_INTAKE_KEY` | optional | Alternate secret for `POST /api/factory/leads` (`Bearer` or `x-factory-intake-key`) |
 | `CRON_SECRET` | optional | Accepted as operator-equivalent for scheduled workers |
 | `FACTORY_DAILY_SPEND_CAP_CENTS` | optional | Default `5000`. Kill-switch when daily spend meets/exceeds cap |
 | `OPENAI_API_KEY` / `GROQ_API_KEY` | optional | LLM drafts; deterministic B2B fallback when unset |
 | `STRIPE_WEBHOOK_SECRET` | for Stripe | Point endpoint at `/api/hooks/stripe` |
+| `STRIPE_SECRET_KEY` | live invoices | Used only after operator approves `invoice-draft` in `live` |
+| `RESEND_API_KEY` | live email | Used only after operator approves `proposal-email` in `live` |
+| `FACTORY_FROM_EMAIL` | live email | Verified Resend from-address |
+| `FACTORY_LIVE_ALLOWLIST_DOMAINS` | optional | Comma-separated recipient domains, e.g. `wayalabs.com` |
 
 See [`.env.example`](./.env.example). Sandbox play works with no env — each browser tab runs its own session. Apply `db/migrations/` against Neon before shadow runs.
 
@@ -226,6 +240,15 @@ See [`.env.example`](./.env.example). Sandbox play works with no env — each br
 
 Flash Drop (`ms-nc-flash`) is supported as a commerce shadow template with the same gates.
 
+### Phase 3 live B2B execution
+
+1. Apply `db/migrations/20261219120000_factory_phase3_live_connectors.sql`.
+2. Keep `FACTORY_MODE=shadow` until Resend/Stripe keys and allowlist domains are ready. `sandbox` and `shadow` never call Resend or Stripe write APIs.
+3. `POST /api/factory/leads` with a real B2B payload (`company`, `contactName`, `contactEmail`, `need`, `budgetUsd`) or enter those fields on the Floor Operator Panel.
+4. Set `FACTORY_MODE=live`, `RESEND_API_KEY`, `FACTORY_FROM_EMAIL`, and `STRIPE_SECRET_KEY`. Optionally set `FACTORY_LIVE_ALLOWLIST_DOMAINS`.
+5. Approving `proposal-email` sends via Resend (`Idempotency-Key: <runId>:proposal-email:send_email`). Approving `invoice-draft` creates/sends a Stripe invoice and moves the run to `waiting_proof`.
+6. A verified `invoice.paid` (or `payment_intent.succeeded` / `checkout.session.completed`) webhook with `metadata.run_id` credits `factory_ledger_entries` once and completes the run.
+
 ---
 
 ## APIs
@@ -233,10 +256,11 @@ Flash Drop (`ms-nc-flash`) is supported as a commerce shadow template with the s
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/factory/proofs` | Recent webhook receipts for the Proof rail |
-| `POST` | `/api/hooks/stripe` | Verify + persist Stripe events (allowlisted types) |
+| `POST` | `/api/hooks/stripe` | Verify + persist Stripe events, book credits, complete `waiting_proof` runs |
 | `GET` | `/api/factory` | Read-only seed snapshot (UI uses client session) |
 | `POST` | `/api/factory` | Retired process-wide mutation; operator auth required, then `410` |
 | `GET` | `/api/factory/state` | Server truth for operators; sandbox-safe payload for visitors |
+| `POST` | `/api/factory/leads` | Validate a B2B lead and launch `ms-hub-b2b-proposal` |
 | `POST` | `/api/factory/runs` | Create a durable B2B or Flash Drop run (auth, mode, spend, idempotency) |
 | `GET` | `/api/factory/runs/[id]` | Run + ordered steps + approvals |
 | `POST` | `/api/factory/runs/[id]/approve` | Approve or reject a `waiting_approval` draft |
@@ -253,7 +277,7 @@ Contracts: [`openapi/factory-v0.yaml`](./openapi/factory-v0.yaml) · types in [`
 | **0** Contract freeze (types + OpenAPI) | Done |
 | **1** Neon + Stripe persist + Proof rail | Done |
 | **2** Shadow bots (draft-only + approvals) | Done |
-| **3** First live CART Flash Drop (book on payment proof) | Planned |
+| **3** Live B2B connectors, lead intake, proof auto-completion | This slice |
 | **4** FORGE / HUB live rails | Planned |
 | **5** Multi-tenant productize | Planned |
 

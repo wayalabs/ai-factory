@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createFactorySql } from "@/lib/factory/db";
+import { getFactoryStore } from "@/lib/factory/store";
 import { ingestProofEvent } from "@/lib/factory/ingest";
 import {
   mapStripeEvent,
@@ -9,8 +9,8 @@ import {
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
-  const sql = createFactorySql();
-  if (!sql) {
+  const store = getFactoryStore();
+  if (!store) {
     return NextResponse.json(
       { error: "DATABASE_URL is not configured." },
       { status: 503 },
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     });
   }
 
-  const result = await ingestProofEvent(sql, {
+  const result = await ingestProofEvent(store, {
     provider: "stripe",
     eventId: verified.payload.id,
     kind: mapped.kind,

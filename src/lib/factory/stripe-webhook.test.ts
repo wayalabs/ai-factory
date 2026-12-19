@@ -72,4 +72,25 @@ describe("mapStripeEvent", () => {
       }),
     ).toBeNull();
   });
+
+  it("maps invoice.paid to order_paid with amount_paid and run_id", () => {
+    const mapped = mapStripeEvent({
+      id: "evt_inv",
+      type: "invoice.paid",
+      data: {
+        object: {
+          id: "in_99",
+          amount_paid: 450000,
+          currency: "USD",
+          payment_intent: "pi_inv",
+          metadata: { run_id: "run_live" },
+        },
+      },
+    });
+    expect(mapped?.kind).toBe("order_paid");
+    expect(mapped?.runId).toBe("run_live");
+    expect(mapped?.amountCents).toBe(450000);
+    expect(mapped?.hints.stripePaymentIntentId).toBe("pi_inv");
+    expect(mapped?.currency).toBe("usd");
+  });
 });

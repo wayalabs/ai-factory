@@ -12,6 +12,7 @@ export type StoredRun = {
   stepIndex: number;
   idempotencyKey: string | null;
   input: Record<string, unknown>;
+  proofEventId: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -57,6 +58,34 @@ export type StoredSpend = {
   createdAt: string;
 };
 
+export type StoredProofEvent = {
+  id: string;
+  provider: string;
+  eventId: string;
+  kind: string;
+  commerceKey: string | null;
+  amountCents: number | null;
+  currency: string | null;
+  runId: string | null;
+  bayId: string | null;
+  raw: unknown;
+  receivedAt: string;
+};
+
+export type StoredLedgerEntry = {
+  id: string;
+  tenantId: string;
+  bayId: string | null;
+  runId: string | null;
+  amountCents: number;
+  currency: string;
+  entryKind: "credit" | "reversal" | "fee" | "opex";
+  commerceKey: string | null;
+  refundId: string | null;
+  sourceEventId: string | null;
+  createdAt: string;
+};
+
 export type FactoryStore = {
   findRunByIdempotency: (
     tenantId: string,
@@ -67,7 +96,10 @@ export type FactoryStore = {
   updateRun: (
     id: string,
     patch: Partial<
-      Pick<StoredRun, "status" | "stepIndex" | "updatedAt" | "input">
+      Pick<
+        StoredRun,
+        "status" | "stepIndex" | "updatedAt" | "input" | "proofEventId"
+      >
     >,
   ) => Promise<StoredRun>;
   listOpenRuns: (limit?: number) => Promise<StoredRun[]>;
@@ -83,6 +115,18 @@ export type FactoryStore = {
   ) => Promise<StoredApproval>;
   insertSpend: (row: StoredSpend) => Promise<void>;
   dailySpendCents: (tenantId: string, dayStartIso: string) => Promise<number>;
+  findProofEvent: (
+    provider: string,
+    eventId: string,
+  ) => Promise<StoredProofEvent | null>;
+  insertProofEvent: (row: StoredProofEvent) => Promise<StoredProofEvent>;
+  findCanonicalAlias: (alias: string) => Promise<string | null>;
+  linkAliases: (canonical: string, aliases: readonly string[]) => Promise<void>;
+  findCreditByCommerceKey: (
+    tenantId: string,
+    commerceKey: string,
+  ) => Promise<StoredLedgerEntry | null>;
+  insertLedgerCredit: (row: StoredLedgerEntry) => Promise<StoredLedgerEntry>;
 };
 
 function asIso(value: unknown): string {
@@ -132,8 +176,46 @@ function mapRun(row: Record<string, unknown>): StoredRun {
     idempotencyKey:
       row.idempotency_key == null ? null : String(row.idempotency_key),
     input: asRecord(row.input),
+    proofEventId:
+      row.proof_event_id == null ? null : String(row.proof_event_id),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapProof(row: Record<string, unknown>): StoredProofEvent {
+  return {
+    id: String(row.id),
+    provider: String(row.provider),
+    eventId: String(row.event_id),
+    kind: String(row.kind),
+    commerceKey: row.commerce_key == null ? null : String(row.commerce_key),
+    amountCents:
+      typeof row.amount_cents === "number" ? row.amount_cents : null,
+    currency: row.currency == null ? null : String(row.currency),
+    runId: row.run_id == null ? null : String(row.run_id),
+    bayId: row.bay_id == null ? null : String(row.bay_id),
+    raw: row.raw ?? {},
+    receivedAt: asIso(row.received_at),
+  };
+}
+
+function mapLedger(row: Record<string, unknown>): StoredLedgerEntry {
+  const kind = String(row.entry_kind);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    bayId: row.bay_id == null ? null : String(row.bay_id),
+    runId: row.run_id == null ? null : String(row.run_id),
+    amountCents: Number(row.amount_cents ?? 0),
+    currency: String(row.currency ?? "usd"),
+    entryKind:
+      kind === "reversal" || kind === "fee" || kind === "opex" ? kind : "credit",
+    commerceKey: row.commerce_key == null ? null : String(row.commerce_key),
+    refundId: row.refund_id == null ? null : String(row.refund_id),
+    sourceEventId:
+      row.source_event_id == null ? null : String(row.source_event_id),
+    createdAt: asIso(row.created_at),
   };
 }
 
@@ -187,12 +269,12 @@ export function createSqlFactoryStore(sql: FactorySql): FactoryStore {
       const rows = await sql`
         INSERT INTO factory_runs (
           id, tenant_id, bay_id, funnel_id, mode, status, step_index,
-          idempotency_key, input, created_at, updated_at
+          idempotency_key, input, proof_event_id, created_at, updated_at
         ) VALUES (
           ${run.id}::uuid, ${run.tenantId}, ${run.bayId}, ${run.funnelId},
           ${run.mode}, ${run.status}, ${run.stepIndex}, ${run.idempotencyKey},
-          ${JSON.stringify(run.input)}::jsonb, ${run.createdAt}::timestamptz,
-          ${run.updatedAt}::timestamptz
+          ${JSON.stringify(run.input)}::jsonb, ${run.proofEventId}::uuid,
+          ${run.createdAt}::timestamptz, ${run.updatedAt}::timestamptz
         )
         RETURNING *
       `;
@@ -213,6 +295,7 @@ export function createSqlFactoryStore(sql: FactorySql): FactoryStore {
           status = ${next.status},
           step_index = ${next.stepIndex},
           input = ${JSON.stringify(next.input)}::jsonb,
+          proof_event_id = ${next.proofEventId}::uuid,
           updated_at = ${next.updatedAt}::timestamptz
         WHERE id = ${id}::uuid
         RETURNING *
@@ -331,6 +414,72 @@ export function createSqlFactoryStore(sql: FactorySql): FactoryStore {
       `;
       return Number(rows[0]?.total ?? 0);
     },
+    async findProofEvent(provider, eventId) {
+      const rows = await sql`
+        SELECT * FROM factory_webhook_events
+        WHERE provider = ${provider} AND event_id = ${eventId}
+        LIMIT 1
+      `;
+      return rows[0] ? mapProof(rows[0]) : null;
+    },
+    async insertProofEvent(row) {
+      const rows = await sql`
+        INSERT INTO factory_webhook_events (
+          id, provider, event_id, kind, commerce_key, amount_cents, currency,
+          run_id, bay_id, raw, received_at
+        ) VALUES (
+          ${row.id}::uuid, ${row.provider}, ${row.eventId}, ${row.kind},
+          ${row.commerceKey}, ${row.amountCents}, ${row.currency},
+          ${row.runId}, ${row.bayId}, ${JSON.stringify(row.raw)}::jsonb,
+          ${row.receivedAt}::timestamptz
+        )
+        RETURNING *
+      `;
+      return mapProof(rows[0]!);
+    },
+    async findCanonicalAlias(alias) {
+      const rows = await sql`
+        SELECT canonical FROM factory_commerce_aliases
+        WHERE alias = ${alias}
+        LIMIT 1
+      `;
+      const canonical = rows[0]?.canonical;
+      return typeof canonical === "string" ? canonical : null;
+    },
+    async linkAliases(canonical, aliases) {
+      for (const alias of aliases) {
+        await sql`
+          INSERT INTO factory_commerce_aliases (alias, canonical)
+          VALUES (${alias}, ${canonical})
+          ON CONFLICT (alias) DO UPDATE SET canonical = EXCLUDED.canonical
+        `;
+      }
+    },
+    async findCreditByCommerceKey(tenantId, commerceKey) {
+      const rows = await sql`
+        SELECT * FROM factory_ledger_entries
+        WHERE tenant_id = ${tenantId}
+          AND commerce_key = ${commerceKey}
+          AND entry_kind = 'credit'
+        LIMIT 1
+      `;
+      return rows[0] ? mapLedger(rows[0]) : null;
+    },
+    async insertLedgerCredit(row) {
+      const rows = await sql`
+        INSERT INTO factory_ledger_entries (
+          id, tenant_id, bay_id, run_id, amount_cents, currency, entry_kind,
+          commerce_key, refund_id, source_event_id, created_at
+        ) VALUES (
+          ${row.id}::uuid, ${row.tenantId}, ${row.bayId}, ${row.runId},
+          ${row.amountCents}, ${row.currency}, ${row.entryKind},
+          ${row.commerceKey}, ${row.refundId}, ${row.sourceEventId}::uuid,
+          ${row.createdAt}::timestamptz
+        )
+        RETURNING *
+      `;
+      return mapLedger(rows[0]!);
+    },
   };
 }
 
@@ -339,6 +488,9 @@ export function createMemoryFactoryStore(): FactoryStore {
   const steps = new Map<string, StoredStep>();
   const approvals = new Map<string, StoredApproval>();
   const spend: StoredSpend[] = [];
+  const proofs = new Map<string, StoredProofEvent>();
+  const aliases = new Map<string, string>();
+  const ledger: StoredLedgerEntry[] = [];
 
   const clone = <T>(value: T): T => structuredClone(value);
 
@@ -429,6 +581,43 @@ export function createMemoryFactoryStore(): FactoryStore {
           (row) => row.tenantId === tenantId && row.createdAt >= dayStartIso,
         )
         .reduce((sum, row) => sum + row.amountCents, 0);
+    },
+    async findProofEvent(provider, eventId) {
+      const row = proofs.get(`${provider}:${eventId}`);
+      return row ? clone(row) : null;
+    },
+    async insertProofEvent(row) {
+      proofs.set(`${row.provider}:${row.eventId}`, clone(row));
+      return clone(row);
+    },
+    async findCanonicalAlias(alias) {
+      return aliases.get(alias) ?? null;
+    },
+    async linkAliases(canonical, aliasList) {
+      for (const alias of aliasList) aliases.set(alias, canonical);
+      aliases.set(canonical, canonical);
+    },
+    async findCreditByCommerceKey(tenantId, commerceKey) {
+      const row = ledger.find(
+        (entry) =>
+          entry.tenantId === tenantId &&
+          entry.commerceKey === commerceKey &&
+          entry.entryKind === "credit",
+      );
+      return row ? clone(row) : null;
+    },
+    async insertLedgerCredit(row) {
+      const existing = row.commerceKey
+        ? ledger.find(
+            (entry) =>
+              entry.tenantId === row.tenantId &&
+              entry.commerceKey === row.commerceKey &&
+              entry.entryKind === "credit",
+          )
+        : undefined;
+      if (existing) return clone(existing);
+      ledger.push(clone(row));
+      return clone(row);
     },
   };
 }

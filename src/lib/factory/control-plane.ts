@@ -22,6 +22,15 @@ import type {
   FactoryRun,
 } from "./types-live";
 import { artifactCostCents, executeShadowStep } from "./workers";
+import {
+  resendConfigured,
+  sendLiveProposalEmail,
+} from "./connectors/resend";
+import {
+  createLiveStripeInvoice,
+  stripeConfigured,
+} from "./connectors/stripe";
+import { recipientDomainAllowed } from "./connectors/allowlist";
 
 export const DEFAULT_TENANT_ID = "wayalabs";
 
@@ -163,6 +172,13 @@ async function advanceRun(
     if (stored.status === "waiting_approval") {
       return store.updateRun(current.id, {
         status: "waiting_approval",
+        stepIndex: stored.stepIndex,
+        updatedAt: nowIso(),
+      });
+    }
+    if (stored.status === "waiting_proof") {
+      return store.updateRun(current.id, {
+        status: "waiting_proof",
         stepIndex: stored.stepIndex,
         updatedAt: nowIso(),
       });
@@ -330,7 +346,10 @@ export async function createFactoryRun(
   }
 
   const ceiling = factoryMode(env);
-  const requested = parseRequestedMode(body.mode, ceiling === "sandbox" ? "sandbox" : "shadow");
+  const requested = parseRequestedMode(
+    body.mode,
+    ceiling === "sandbox" ? "sandbox" : ceiling === "live" ? "live" : "shadow",
+  );
   if (!requested) {
     return { ok: false, status: 400, error: "Invalid mode" };
   }
@@ -341,14 +360,6 @@ export async function createFactoryRun(
       error: `FACTORY_MODE=${ceiling} cannot launch a ${requested} run.`,
     };
   }
-  if (requested === "live") {
-    return {
-      ok: false,
-      status: 409,
-      error: "Live runs are gated until Phase 3. Use shadow mode for draft-only bots.",
-    };
-  }
-
   const blocked = await spendGuard(store, env);
   if (blocked) return blocked;
 
@@ -385,6 +396,7 @@ export async function createFactoryRun(
     stepIndex: 0,
     idempotencyKey,
     input,
+    proofEventId: null,
     createdAt,
     updatedAt: createdAt,
   });
@@ -446,18 +458,111 @@ export async function approveFactoryRun(
     return { ok: true, detail: detail! };
   }
 
-  // Shadow/sandbox: approval records the human gate and never sends or charges.
-  await store.upsertStep({
-    ...step,
-    status: "succeeded",
-    artifacts: {
-      ...(step.artifacts ?? {}),
-      approved: true,
-      outboundExecuted: false,
-      approvedAt: nowIso(),
-    },
-    updatedAt: nowIso(),
-  });
+  const liveCeiling = factoryMode(env) === "live" && run.mode === "live";
+  const approvedAt = nowIso();
+
+  if (liveCeiling && body.stepId === "proposal-email") {
+    const executed = await executeLiveProposalSend(run, step, env);
+    if (!executed.ok) {
+      await store.upsertStep({
+        ...step,
+        status: "failed",
+        artifacts: {
+          ...(step.artifacts ?? {}),
+          approved: true,
+          outboundExecuted: false,
+          sendBlocked: true,
+          approvedAt,
+        },
+        error: executed.error,
+        updatedAt: nowIso(),
+      });
+      await store.updateRun(runId, { status: "failed", updatedAt: nowIso() });
+      return { ok: false, status: 409, error: executed.error };
+    }
+    await store.upsertStep({
+      ...step,
+      status: "succeeded",
+      artifacts: {
+        ...(step.artifacts ?? {}),
+        approved: true,
+        approvedAt,
+        ...executed.artifacts,
+      },
+      error: null,
+      updatedAt: nowIso(),
+    });
+  } else if (liveCeiling && body.stepId === "invoice-draft") {
+    const executed = await executeLiveInvoice(run, step, env);
+    if (!executed.ok) {
+      await store.upsertStep({
+        ...step,
+        status: "failed",
+        artifacts: {
+          ...(step.artifacts ?? {}),
+          approved: true,
+          outboundExecuted: false,
+          chargeBlocked: true,
+          approvedAt,
+        },
+        error: executed.error,
+        updatedAt: nowIso(),
+      });
+      await store.updateRun(runId, { status: "failed", updatedAt: nowIso() });
+      return { ok: false, status: 409, error: executed.error };
+    }
+    if (executed.waitingProof) {
+      await store.upsertStep({
+        ...step,
+        status: "waiting_proof",
+        artifacts: {
+          ...(step.artifacts ?? {}),
+          approved: true,
+          approvedAt,
+          ...executed.artifacts,
+        },
+        error: null,
+        updatedAt: nowIso(),
+      });
+      await store.updateRun(runId, {
+        status: "waiting_proof",
+        stepIndex: step.stepIndex,
+        updatedAt: nowIso(),
+      });
+      const detail = await getRunDetail(store, runId);
+      return { ok: true, detail: detail! };
+    }
+    await store.upsertStep({
+      ...step,
+      status: "succeeded",
+      artifacts: {
+        ...(step.artifacts ?? {}),
+        approved: true,
+        approvedAt,
+        ...executed.artifacts,
+      },
+      error: null,
+      updatedAt: nowIso(),
+    });
+  } else {
+    // Shadow/sandbox (and live without connector keys): record the human gate
+    // and never send or charge.
+    await store.upsertStep({
+      ...step,
+      status: "succeeded",
+      artifacts: {
+        ...(step.artifacts ?? {}),
+        approved: true,
+        outboundExecuted: false,
+        sendBlocked: step.stepId === "proposal-email" ? true : step.artifacts?.sendBlocked,
+        chargeBlocked:
+          step.stepId === "invoice-draft" ? true : step.artifacts?.chargeBlocked,
+        draftOnly: true,
+        approvedAt,
+      },
+      updatedAt: nowIso(),
+    });
+  }
 
   const advanced = await advanceRun(
     store,
@@ -466,6 +571,150 @@ export async function approveFactoryRun(
   );
   const detail = await getRunDetail(store, advanced.id);
   return { ok: true, detail: detail! };
+}
+
+function leadEmailFromRun(run: StoredRun, step: StoredStep): string {
+  const lead = (run.input.lead ?? step.input.lead ?? run.input) as {
+    contactEmail?: unknown;
+  };
+  const artifactsEmail = step.artifacts?.email as { to?: unknown } | undefined;
+  if (typeof artifactsEmail?.to === "string" && artifactsEmail.to.trim()) {
+    return artifactsEmail.to.trim();
+  }
+  if (typeof lead.contactEmail === "string") return lead.contactEmail.trim();
+  return "";
+}
+
+function leadFromRun(run: StoredRun): {
+  company: string;
+  contactName: string;
+  contactEmail: string;
+  need: string;
+  budgetUsd: number;
+} {
+  const lead = (run.input.lead ?? run.input) as Record<string, unknown>;
+  return {
+    company: typeof lead.company === "string" ? lead.company : "Customer",
+    contactName: typeof lead.contactName === "string" ? lead.contactName : "Contact",
+    contactEmail:
+      typeof lead.contactEmail === "string" ? lead.contactEmail : "",
+    need: typeof lead.need === "string" ? lead.need : "B2B pilot",
+    budgetUsd:
+      typeof lead.budgetUsd === "number" && lead.budgetUsd > 0
+        ? lead.budgetUsd
+        : 0,
+  };
+}
+
+async function executeLiveProposalSend(
+  run: StoredRun,
+  step: StoredStep,
+  env: FactoryEnv,
+): Promise<
+  | { ok: true; artifacts: Record<string, unknown> }
+  | { ok: false; error: string }
+> {
+  const email = (step.artifacts?.email ?? {}) as {
+    to?: string;
+    subject?: string;
+    body?: string;
+  };
+  const to = (email.to ?? leadEmailFromRun(run, step)).trim();
+  if (!resendConfigured(env)) {
+    return {
+      ok: true,
+      artifacts: {
+        sendBlocked: true,
+        outboundExecuted: false,
+        draftOnly: true,
+      },
+    };
+  }
+  const allowed = recipientDomainAllowed(to, env);
+  if (!allowed.ok) return { ok: false, error: allowed.error };
+
+  const sent = await sendLiveProposalEmail(
+    {
+      runId: run.id,
+      stepId: step.stepId,
+      to,
+      subject: email.subject?.trim() || `${leadFromRun(run).company} proposal`,
+      text: email.body ?? "",
+    },
+    env,
+  );
+  if (!sent.ok) return { ok: false, error: sent.error };
+  return {
+    ok: true,
+    artifacts: {
+      sendBlocked: false,
+      outboundExecuted: true,
+      draftOnly: false,
+      providerMessageId: sent.providerMessageId,
+      sentAt: sent.sentAt,
+    },
+  };
+}
+
+async function executeLiveInvoice(
+  run: StoredRun,
+  step: StoredStep,
+  env: FactoryEnv,
+): Promise<
+  | { ok: true; waitingProof: boolean; artifacts: Record<string, unknown> }
+  | { ok: false; error: string }
+> {
+  const lead = leadFromRun(run);
+  const payload = (step.artifacts?.payload ?? {}) as {
+    invoice?: { customer_email?: string; lines?: Array<{ amount_cents?: number }> };
+  };
+  const to = (payload.invoice?.customer_email ?? lead.contactEmail).trim();
+  if (!stripeConfigured(env)) {
+    return {
+      ok: true,
+      waitingProof: false,
+      artifacts: {
+        chargeBlocked: true,
+        outboundExecuted: false,
+        draftOnly: true,
+      },
+    };
+  }
+  const allowed = recipientDomainAllowed(to, env);
+  if (!allowed.ok) return { ok: false, error: allowed.error };
+
+  const amountCents =
+    payload.invoice?.lines?.[0]?.amount_cents ??
+    Math.round(lead.budgetUsd * 100);
+  const created = await createLiveStripeInvoice(
+    {
+      runId: run.id,
+      stepId: step.stepId,
+      bayId: run.bayId,
+      funnelId: run.funnelId,
+      tenantId: run.tenantId,
+      customerEmail: to,
+      customerName: lead.company,
+      description: `${lead.need} — 90-day pilot`,
+      amountCents,
+      currency: "usd",
+    },
+    env,
+  );
+  if (!created.ok) return { ok: false, error: created.error };
+  return {
+    ok: true,
+    waitingProof: true,
+    artifacts: {
+      chargeBlocked: false,
+      outboundExecuted: true,
+      draftOnly: false,
+      stripeCustomerId: created.stripeCustomerId,
+      stripeInvoiceId: created.stripeInvoiceId,
+      hostedInvoiceUrl: created.hostedInvoiceUrl,
+      paymentLinkUrl: created.paymentLinkUrl,
+    },
+  };
 }
 
 export async function cancelFactoryRun(
@@ -480,7 +729,11 @@ export async function cancelFactoryRun(
 
   const steps = await store.listSteps(runId);
   for (const step of steps) {
-    if (["queued", "running", "waiting_approval", "draft"].includes(step.status)) {
+    if (
+      ["queued", "running", "waiting_approval", "waiting_proof", "draft"].includes(
+        step.status,
+      )
+    ) {
       await store.upsertStep({
         ...step,
         status: "cancelled",

@@ -1,9 +1,12 @@
-import { createSqlAliasStore } from "./aliases";
+import { randomUUID } from "node:crypto";
 import {
   linkCommerceAliases,
+  shouldBookCredit,
   type CommerceKeyHints,
 } from "./commerce-key";
+import { completeWaitingProofRun } from "./proof-complete";
 import type { FactorySql } from "./db";
+import type { FactoryStore } from "./store";
 import type { HookIngestResponse, ProofKind, WebhookProvider } from "./types-live";
 
 export type IngestProofInput = {
@@ -18,59 +21,121 @@ export type IngestProofInput = {
   raw: unknown;
 };
 
+const BOOKABLE_KINDS = new Set<ProofKind>(["payment_captured", "order_paid"]);
+
 /**
- * Persist webhook + alias link. Phase 1 does **not** book ledger credits.
+ * Persist webhook + alias link. Phase 3 books a ledger credit for verified
+ * payment proofs and auto-completes a matching waiting_proof run.
+ * `(provider, eventId)` and `commerce_key` uniqueness keep replays from
+ * double-crediting.
  */
 export async function ingestProofEvent(
-  sql: FactorySql,
+  store: FactoryStore,
   input: IngestProofInput,
 ): Promise<HookIngestResponse> {
-  const existing = await sql`
-    SELECT id FROM factory_webhook_events
-    WHERE provider = ${input.provider} AND event_id = ${input.eventId}
-    LIMIT 1
-  `;
-  if (existing[0]?.id) {
+  const existing = await store.findProofEvent(input.provider, input.eventId);
+  if (existing) {
+    const credit = existing.commerceKey
+      ? await store.findCreditByCommerceKey("wayalabs", existing.commerceKey)
+      : null;
+    if (input.runId) {
+      await completeWaitingProofRun(store, {
+        runId: input.runId,
+        proofEventId: existing.id,
+        commerceKey: existing.commerceKey,
+        amountCents: existing.amountCents,
+        currency: existing.currency,
+      });
+    }
     return {
       accepted: true,
       duplicate: true,
       evidenceOnly: true,
-      proofEventId: String(existing[0].id),
-      ledgerEntryId: null,
+      proofEventId: existing.id,
+      ledgerEntryId: credit?.id ?? null,
     };
   }
 
-  const store = createSqlAliasStore(sql);
-  const commerceKey = await linkCommerceAliases(input.hints, store, store);
+  const commerceKey = await linkCommerceAliases(
+    input.hints,
+    {
+      findCanonical: (alias) => store.findCanonicalAlias(alias),
+    },
+    {
+      link: (canonical, aliases) => store.linkAliases(canonical, aliases),
+    },
+  );
 
-  const inserted = await sql`
-    INSERT INTO factory_webhook_events (
-      provider, event_id, kind, commerce_key, amount_cents, currency,
-      run_id, bay_id, raw
-    ) VALUES (
-      ${input.provider},
-      ${input.eventId},
-      ${input.kind},
-      ${commerceKey},
-      ${input.amountCents},
-      ${input.currency},
-      ${input.runId},
-      ${input.bayId},
-      ${JSON.stringify(input.raw)}::jsonb
-    )
-    RETURNING id
-  `;
+  const proof = await store.insertProofEvent({
+    id: randomUUID(),
+    provider: input.provider,
+    eventId: input.eventId,
+    kind: input.kind,
+    commerceKey,
+    amountCents: input.amountCents,
+    currency: input.currency,
+    runId: input.runId,
+    bayId: input.bayId,
+    raw: input.raw,
+    receivedAt: new Date().toISOString(),
+  });
 
-  const proofEventId =
-    typeof inserted[0]?.id === "string" ? inserted[0].id : null;
+  let ledgerEntryId: string | null = null;
+  let evidenceOnly = true;
+
+  if (BOOKABLE_KINDS.has(input.kind) && commerceKey) {
+    const existingCredit = await store.findCreditByCommerceKey(
+      "wayalabs",
+      commerceKey,
+    );
+    const book = shouldBookCredit({
+      commerceKey,
+      existingCreditKeys: existingCredit
+        ? new Set([commerceKey])
+        : new Set(),
+    });
+    if (book && typeof input.amountCents === "number") {
+      const credit = await store.insertLedgerCredit({
+        id: randomUUID(),
+        tenantId: "wayalabs",
+        bayId: input.bayId,
+        runId: input.runId,
+        amountCents: input.amountCents,
+        currency: (input.currency ?? "usd").toLowerCase(),
+        entryKind: "credit",
+        commerceKey,
+        refundId: null,
+        sourceEventId: proof.id,
+        createdAt: new Date().toISOString(),
+      });
+      ledgerEntryId = credit.id;
+      evidenceOnly = credit.id !== proof.id && existingCredit != null;
+      if (!existingCredit) evidenceOnly = false;
+    } else if (existingCredit) {
+      ledgerEntryId = existingCredit.id;
+      evidenceOnly = true;
+    }
+  }
+
+  if (
+    input.runId &&
+    BOOKABLE_KINDS.has(input.kind)
+  ) {
+    await completeWaitingProofRun(store, {
+      runId: input.runId,
+      proofEventId: proof.id,
+      commerceKey,
+      amountCents: input.amountCents,
+      currency: input.currency,
+    });
+  }
 
   return {
     accepted: true,
     duplicate: false,
-    // Phase 1: never book — always evidence until Phase 3.
-    evidenceOnly: true,
-    proofEventId,
-    ledgerEntryId: null,
+    evidenceOnly,
+    proofEventId: proof.id,
+    ledgerEntryId,
   };
 }
 

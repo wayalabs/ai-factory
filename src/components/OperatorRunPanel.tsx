@@ -62,6 +62,9 @@ function artifactPreview(artifacts: Record<string, unknown> | null): string | nu
   if (email?.subject) {
     return `${email.subject}\n\n${email.body ?? ""}`.trim();
   }
+  if (typeof artifacts.hostedInvoiceUrl === "string") {
+    return `Stripe invoice · ${artifacts.stripeInvoiceId ?? "created"} · ${artifacts.hostedInvoiceUrl}`;
+  }
   const payload = artifacts.payload as
     | { invoice?: { customer_name?: string; lines?: Array<{ amount_cents?: number }> } }
     | undefined;
@@ -69,7 +72,7 @@ function artifactPreview(artifacts: Record<string, unknown> | null): string | nu
     const cents = payload.invoice.lines?.[0]?.amount_cents;
     return `Invoice draft · ${payload.invoice.customer_name ?? "customer"}${
       typeof cents === "number" ? ` · $${(cents / 100).toLocaleString("en-US")}` : ""
-    } · charge blocked`;
+    } · ${artifacts.chargeBlocked === false ? "invoice issued" : "charge blocked"}`;
   }
   const brief = artifacts.brief as { company?: string; recommendedOffer?: string } | undefined;
   if (brief?.company) {
@@ -93,6 +96,11 @@ export default function OperatorRunPanel() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [company, setCompany] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [need, setNeed] = useState("");
+  const [budgetUsd, setBudgetUsd] = useState("");
   const detailId = detail?.id ?? null;
 
   useEffect(() => {
@@ -203,12 +211,30 @@ export default function OperatorRunPanel() {
 
   const launch = async (funnelId: string) => {
     if (!adminKey) {
-      setError("Enter the operator key to launch a shadow run.");
+      setError("Enter the operator key to launch a run.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
+      const lead =
+        funnelId === B2B_FUNNEL
+          ? {
+              company: company.trim() || undefined,
+              contactName: contactName.trim() || undefined,
+              contactEmail: contactEmail.trim() || undefined,
+              need: need.trim() || undefined,
+              budgetUsd: budgetUsd.trim()
+                ? Number(budgetUsd)
+                : undefined,
+            }
+          : undefined;
+      const mode =
+        state?.mode === "live"
+          ? "live"
+          : state?.mode === "sandbox"
+            ? "sandbox"
+            : "shadow";
       const res = await fetch("/api/factory/runs", {
         method: "POST",
         headers: {
@@ -217,7 +243,8 @@ export default function OperatorRunPanel() {
         },
         body: JSON.stringify({
           funnelId,
-          mode: state?.mode === "sandbox" ? "sandbox" : "shadow",
+          mode,
+          ...(lead ? { lead } : {}),
         }),
       });
       const json = (await res.json()) as { run?: { id: string }; error?: string };
@@ -282,7 +309,7 @@ export default function OperatorRunPanel() {
       <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
         <div>
           <p className="text-[10px] tracking-[0.3em] text-[var(--muted)] uppercase">
-            Shadow bots
+            {state?.mode === "live" ? "Live connectors" : "Shadow bots"}
           </p>
           <h2 className="font-[family-name:var(--font-orbitron)] text-sm text-[var(--amber)]">
             Operator run & approval
@@ -298,9 +325,10 @@ export default function OperatorRunPanel() {
       </div>
 
       <p className="mb-3 text-xs text-[var(--muted)]">
-        Visitors keep the sandbox floor. Operators unlock durable B2B shadow
-        runs: lead brief → proposal draft → invoice draft, gated before any send
-        or charge.
+        Visitors keep the sandbox floor. Operators unlock durable B2B runs:
+        lead brief → proposal draft → invoice draft. Sandbox and shadow stay
+        draft-only. Live mode sends via Resend and issues a Stripe invoice only
+        after an explicit approve.
       </p>
 
       <div className="mb-3 flex flex-wrap gap-2">
@@ -322,6 +350,55 @@ export default function OperatorRunPanel() {
       </div>
 
       {adminKey ? (
+        <>
+        <div className="mb-3 grid gap-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-[10px] tracking-wider text-[var(--muted)] uppercase">
+            Company
+            <input
+              value={company}
+              onChange={(e) => setCompany(e.target.value)}
+              placeholder="Northwind Analytics"
+              className="border border-[var(--line)] bg-black/30 px-3 py-1.5 text-xs text-[var(--fg)] normal-case tracking-normal"
+            />
+          </label>
+          <label className="grid gap-1 text-[10px] tracking-wider text-[var(--muted)] uppercase">
+            Contact name
+            <input
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              placeholder="Priya Shah"
+              className="border border-[var(--line)] bg-black/30 px-3 py-1.5 text-xs text-[var(--fg)] normal-case tracking-normal"
+            />
+          </label>
+          <label className="grid gap-1 text-[10px] tracking-wider text-[var(--muted)] uppercase">
+            Contact email
+            <input
+              value={contactEmail}
+              onChange={(e) => setContactEmail(e.target.value)}
+              placeholder="priya.shah@northwind.example"
+              className="border border-[var(--line)] bg-black/30 px-3 py-1.5 text-xs text-[var(--fg)] normal-case tracking-normal"
+            />
+          </label>
+          <label className="grid gap-1 text-[10px] tracking-wider text-[var(--muted)] uppercase">
+            Budget USD
+            <input
+              value={budgetUsd}
+              onChange={(e) => setBudgetUsd(e.target.value)}
+              placeholder="12000"
+              inputMode="decimal"
+              className="border border-[var(--line)] bg-black/30 px-3 py-1.5 text-xs text-[var(--fg)] normal-case tracking-normal"
+            />
+          </label>
+          <label className="grid gap-1 text-[10px] tracking-wider text-[var(--muted)] uppercase sm:col-span-2">
+            Need
+            <input
+              value={need}
+              onChange={(e) => setNeed(e.target.value)}
+              placeholder="AI operations retainer for demand routing"
+              className="border border-[var(--line)] bg-black/30 px-3 py-1.5 text-xs text-[var(--fg)] normal-case tracking-normal"
+            />
+          </label>
+        </div>
         <div className="mb-3 flex flex-wrap gap-2">
           <button
             type="button"
@@ -350,6 +427,7 @@ export default function OperatorRunPanel() {
             </button>
           ) : null}
         </div>
+        </>
       ) : (
         <p className="text-xs text-[var(--muted)]">
           Operator key stays in this tab only. Unauthenticated visitors never
@@ -427,6 +505,12 @@ export default function OperatorRunPanel() {
             </ul>
           ) : null}
 
+          {detail.status === "waiting_proof" ? (
+            <p className="mt-3 text-[11px] tracking-wider text-[var(--cyan)] uppercase">
+              Waiting proof · Stripe payment confirmation
+            </p>
+          ) : null}
+
           {pending ? (
             <div className="mt-3 border border-[var(--amber)]/40 p-3">
               <p className="text-[11px] tracking-wider text-[var(--amber)] uppercase">
@@ -446,7 +530,7 @@ export default function OperatorRunPanel() {
                   onClick={() => void decide("approve")}
                   className="border border-[var(--lime)]/50 px-3 py-1.5 text-xs tracking-wider text-[var(--lime)] uppercase hover:bg-white/5 disabled:opacity-50"
                 >
-                  Approve draft
+                  {detail.mode === "live" ? "Approve & execute" : "Approve draft"}
                 </button>
                 <button
                   type="button"
