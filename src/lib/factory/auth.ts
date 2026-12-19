@@ -42,6 +42,19 @@ export function configuredCronSecret(
   return key.length > 0 ? key : null;
 }
 
+export function configuredLeadIntakeKey(
+  env: FactoryEnv = process.env,
+): string | null {
+  const key = env.FACTORY_LEAD_INTAKE_KEY?.trim() ?? "";
+  return key.length > 0 ? key : null;
+}
+
+export function extractLeadIntakeKey(request: Request): string | null {
+  const headerKey = request.headers.get("x-factory-intake-key")?.trim();
+  if (headerKey) return headerKey;
+  return extractOperatorKey(request);
+}
+
 /**
  * Operator auth for control-plane mutations and shadow/live run endpoints.
  * Accepts FACTORY_ADMIN_KEY via Authorization Bearer or x-factory-admin-key.
@@ -85,4 +98,44 @@ export function isOperatorAuthenticated(
 /** True when the caller presented a bearer/header key, valid or not. */
 export function hasOperatorCredential(request: Request): boolean {
   return Boolean(extractOperatorKey(request));
+}
+
+/**
+ * Lead intake accepts FACTORY_ADMIN_KEY (operator headers) or the optional
+ * FACTORY_LEAD_INTAKE_KEY via Authorization Bearer or x-factory-intake-key.
+ */
+export function authenticateLeadIntake(
+  request: Request,
+  env: FactoryEnv = process.env,
+): OperatorAuthResult {
+  const operator = authenticateOperator(request, env);
+  if (operator.ok) return operator;
+
+  const intakeKey = configuredLeadIntakeKey(env);
+  const adminKey = configuredAdminKey(env);
+  const cronSecret = configuredCronSecret(env);
+  if (!intakeKey && !adminKey && !cronSecret) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        "Lead intake auth is not configured (FACTORY_ADMIN_KEY or FACTORY_LEAD_INTAKE_KEY).",
+    };
+  }
+
+  if (intakeKey) {
+    const presented = extractLeadIntakeKey(request);
+    if (presented && safeEqual(presented, intakeKey)) {
+      return { ok: true, actor: "lead-intake" };
+    }
+  }
+
+  if (operator.status === 503) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Lead intake authentication required.",
+    };
+  }
+  return operator;
 }

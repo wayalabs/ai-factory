@@ -34,7 +34,9 @@ export type {
 export { createFactorySql, databaseUrl, factoryMode } from "./db";
 export { ingestProofEvent, listRecentProofs } from "./ingest";
 export { mapStripeEvent, verifyStripeWebhook } from "./stripe-webhook";
-export { authenticateOperator } from "./auth";
+export { authenticateOperator, authenticateLeadIntake } from "./auth";
+export { normalizeB2BLead } from "./leads";
+export { completeWaitingProofRun } from "./proof-complete";
 export {
   approveFactoryRun,
   cancelFactoryRun,

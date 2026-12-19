@@ -30,7 +30,7 @@ export const FUNNEL_TEMPLATES: FunnelTemplate[] = [
     bayId: "fx-signal-hub",
     title: "HUB — B2B Lead-to-Proposal",
     brief:
-      "CRM/lead brief → tailored B2B outreach/proposal email draft → Stripe invoice/payment-link draft. Pauses at waiting_approval before any send or charge.",
+      "CRM/lead brief → tailored B2B outreach/proposal email draft → Stripe invoice/payment-link draft. Pauses at waiting_approval before any send or charge. Live mode executes Resend/Stripe only after operator approval.",
     kind: "b2b",
     steps: [
       {
@@ -136,12 +136,6 @@ export function assertToolAllowed(
     return {
       ok: false,
       error: `FACTORY_MODE=${mode} blocks outbound tool ${tool}`,
-    };
-  }
-  if ((OUTBOUND_TOOLS as readonly string[]).includes(tool)) {
-    return {
-      ok: false,
-      error: `Phase 2 keeps ${tool} gated; live side effects ship in Phase 3.`,
     };
   }
   return { ok: true };

@@ -36,7 +36,11 @@ const DEFAULT_LEAD: Required<LeadBriefInput> = {
 };
 
 function leadFrom(input: Record<string, unknown>): Required<LeadBriefInput> {
-  const lead = (input.lead ?? input) as LeadBriefInput;
+  const provided =
+    input.lead && typeof input.lead === "object" && !Array.isArray(input.lead)
+      ? (input.lead as LeadBriefInput)
+      : null;
+  const lead = (provided ?? input) as LeadBriefInput;
   return {
     company: lead.company?.trim() || DEFAULT_LEAD.company,
     contactName: lead.contactName?.trim() || DEFAULT_LEAD.contactName,
@@ -46,7 +50,12 @@ function leadFrom(input: Record<string, unknown>): Required<LeadBriefInput> {
       typeof lead.budgetUsd === "number" && lead.budgetUsd > 0
         ? lead.budgetUsd
         : DEFAULT_LEAD.budgetUsd,
-    notes: lead.notes?.trim() || DEFAULT_LEAD.notes,
+    notes:
+      typeof lead.notes === "string"
+        ? lead.notes.trim()
+        : provided
+          ? ""
+          : DEFAULT_LEAD.notes,
   };
 }
 
@@ -267,9 +276,8 @@ async function draftCheckoutLink(ctx: WorkerContext): Promise<StepJobResult> {
 export async function executeShadowStep(
   ctx: WorkerContext,
 ): Promise<StepJobResult> {
-  if (ctx.mode === "live") {
-    // Phase 2 still drafts only; live booking is Phase 3.
-  }
+  // Drafting stays side-effect free in every mode. Live Resend/Stripe writes
+  // run only after an operator approve in the control plane.
   switch (ctx.step.stepId) {
     case "lead-brief":
       return draftLeadBrief(ctx);

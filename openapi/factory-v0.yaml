@@ -1,14 +1,15 @@
 openapi: 3.1.0
 info:
   title: AI Factory Control + Webhooks
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Control plane + webhook contract for AI Factory.
     Phase 1: Stripe verify+persist. Phase 2: durable shadow runs, B2B drafts,
-    and human approval gates. Booking comes in Phase 3.
+    and human approval gates. Phase 3: lead intake, approval-gated Resend/Stripe
+    live connectors, and invoice.paid proof-to-run completion.
     TypeScript source of truth: `src/lib/factory/types-live.ts`.
     Operator mutations require FACTORY_ADMIN_KEY (Bearer or x-factory-admin-key)
-    or CRON_SECRET.
+    or CRON_SECRET. Lead intake also accepts FACTORY_LEAD_INTAKE_KEY.
 servers:
   - url: https://ai-factory-pink.vercel.app
     description: Production prototype
@@ -38,6 +39,46 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FactoryState"
+
+  /api/factory/leads:
+    post:
+      tags: [runs]
+      summary: Intake a B2B lead and launch ms-hub-b2b-proposal
+      operationId: intakeFactoryLead
+      security:
+        - FactoryAdminKey: []
+        - FactoryLeadIntakeKey: []
+        - CronSecret: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: x-factory-intake-key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/B2BLeadIntakeRequest"
+      responses:
+        "201":
+          description: Lead accepted and durable run launched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateRunResponse"
+        "200":
+          description: Idempotent replay of an existing run
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /api/factory/runs:
     post:
@@ -77,7 +118,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: FACTORY_MODE gate, live mode blocked, or funnel conflict
+          description: FACTORY_MODE gate or funnel conflict
         "429":
           description: Daily spend cap / kill-switch
 
@@ -161,8 +202,8 @@ paths:
       summary: Provider webhook ingress
       description: |
         Verify signature → ingress dedupe `(provider, event_id)` → resolve
-        `commerce_key` → book at most one credit → optional reversal for refunds.
-        Phase 1 persists only; Phase 3 books the ledger.
+        `commerce_key` → book at most one credit → complete a matching
+        `waiting_proof` run. Replays never double-credit.
       operationId: ingestWebhook
       parameters:
         - name: provider
@@ -248,6 +289,10 @@ components:
       type: http
       scheme: bearer
       description: CRON_SECRET for scheduled workers.
+    FactoryLeadIntakeKey:
+      type: http
+      scheme: bearer
+      description: FACTORY_LEAD_INTAKE_KEY. Also accepted as x-factory-intake-key.
 
   parameters:
     runId:
@@ -337,6 +382,19 @@ components:
         - logistics
         - quality
         - procurement
+
+    B2BLeadIntakeRequest:
+      type: object
+      required: [company, contactName, contactEmail, need, budgetUsd]
+      properties:
+        company: { type: string }
+        contactName: { type: string }
+        contactEmail: { type: string, format: email }
+        need: { type: string }
+        budgetUsd: { type: number, exclusiveMinimum: 0 }
+        notes: { type: string }
+        source: { type: string }
+        idempotencyKey: { type: string }
 
     CreateRunRequest:
       type: object

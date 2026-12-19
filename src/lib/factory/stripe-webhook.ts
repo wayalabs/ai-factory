@@ -75,6 +75,8 @@ export function verifyStripeWebhook(
 const STRIPE_KIND_BY_TYPE: Record<string, ProofKind> = {
   "payment_intent.succeeded": "payment_captured",
   "charge.succeeded": "payment_captured",
+  "checkout.session.completed": "order_paid",
+  "invoice.paid": "order_paid",
   "charge.refunded": "payment_refunded",
   "refund.created": "payment_refunded",
   "refund.updated": "payment_refunded",
@@ -117,23 +119,28 @@ export function mapStripeEvent(event: StripeEventLike): MappedStripeProof | null
   const paymentIntentId =
     typeof obj.id === "string" && obj.id.startsWith("pi_")
       ? obj.id
-      : typeof obj.payment_intent === "string"
-        ? obj.payment_intent
-        : null;
+      : stripeId(obj.payment_intent, "pi_");
 
   const chargeId =
     typeof obj.id === "string" && obj.id.startsWith("ch_")
       ? obj.id
-      : typeof obj.charge === "string"
-        ? obj.charge
-        : null;
+      : stripeId(obj.charge, "ch_");
+
+  const invoiceId =
+    typeof obj.id === "string" && obj.id.startsWith("in_")
+      ? obj.id
+      : stripeId(obj.invoice, "in_");
 
   const amountCents =
-    typeof obj.amount_received === "number"
-      ? obj.amount_received
-      : typeof obj.amount === "number"
-        ? obj.amount
-        : null;
+    typeof obj.amount_paid === "number"
+      ? obj.amount_paid
+      : typeof obj.amount_received === "number"
+        ? obj.amount_received
+        : typeof obj.amount_total === "number"
+          ? obj.amount_total
+          : typeof obj.amount === "number"
+            ? obj.amount
+            : null;
 
   const currency =
     typeof obj.currency === "string" ? obj.currency.toLowerCase() : null;
@@ -145,10 +152,19 @@ export function mapStripeEvent(event: StripeEventLike): MappedStripeProof | null
       stripeChargeId: chargeId,
       shopifyOrderId,
       runId,
-      externalId: event.id,
+      externalId: invoiceId ?? event.id,
     },
     amountCents,
     currency,
     runId,
   };
+}
+
+function stripeId(value: unknown, prefix: string): string | null {
+  if (typeof value === "string" && value.startsWith(prefix)) return value;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const id = (value as { id?: unknown }).id;
+    if (typeof id === "string" && id.startsWith(prefix)) return id;
+  }
+  return null;
 }

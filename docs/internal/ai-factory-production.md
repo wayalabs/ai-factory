@@ -2,7 +2,7 @@
 
 Internal plan. Replaces mock tick agents with real bots, webhooks, and connectors while keeping the Factory floor as the control UI.
 
-**Status:** Phase 2 shadow bots  
+**Status:** Phase 3 live B2B connectors  
 **App:** [wayalabs/ai-factory](https://github.com/wayalabs/ai-factory) · Vercel project `ai-factory`  
 **DB:** Neon project `wayalabs` (`quiet-cherry-92183008`)
 
@@ -16,7 +16,7 @@ This copy lives in the standalone Factory repo so README links resolve. The orig
 2. Route each step to a role-bound **shadow bot**
 3. Bots draft artifacts only (email, proposal, invoice/payment-link)
 4. Human approval gates block send / charge
-5. Webhooks remain evidence until Phase 3 booking
+5. Live mode executes Resend/Stripe only after operator approval; webhooks book verified payment proofs
 
 Sandbox ticks stay available for unauthenticated visitors.
 
@@ -28,7 +28,7 @@ Sandbox ticks stay available for unauthenticated visitors.
 |---|---|
 | `sandbox` | Client-side floor. Durable shadow/live runs refused. |
 | `shadow` | Server drafts + `waiting_approval`. Zero outbound sends/charges. |
-| `live` | Reserved for Phase 3 booking. Phase 2 still refuses live runs. |
+| `live` | Approval-gated Resend send + Stripe invoice. Run waits in `waiting_proof` until a verified payment webhook. |
 
 ---
 
@@ -39,8 +39,9 @@ Sandbox ticks stay available for unauthenticated visitors.
 - `GET /api/factory/runs/:id` — run + step timeline + approvals
 - `POST /api/factory/runs/:id/approve` — approve/reject a waiting draft
 - `POST /api/factory/runs/:id/cancel`
+- `POST /api/factory/leads` — B2B lead intake (`FACTORY_ADMIN_KEY` or `FACTORY_LEAD_INTAKE_KEY`)
 
-Auth: `FACTORY_ADMIN_KEY` via `Authorization: Bearer` or `x-factory-admin-key`. `CRON_SECRET` is accepted the same way.
+Auth: `FACTORY_ADMIN_KEY` via `Authorization: Bearer` or `x-factory-admin-key`. `CRON_SECRET` is accepted the same way. Lead intake also accepts `FACTORY_LEAD_INTAKE_KEY` via Bearer or `x-factory-intake-key`.
 
 Primary B2B funnel: `ms-hub-b2b-proposal` (HUB Lead-to-Proposal).  
 Commerce shadow template: `ms-nc-flash` (Flash Drop).
@@ -55,7 +56,7 @@ Migrations: `db/migrations/`.
 |---|---|
 | 0 Contract freeze | Done |
 | 1 Neon + Stripe persist + Proof rail | Done |
-| 2 Shadow bots (draft-only + approvals) | This slice |
-| 3 First live CART Flash Drop | Planned |
+| 2 Shadow bots (draft-only + approvals) | Done |
+| 3 Live B2B connectors, lead intake, proof auto-completion | This slice |
 | 4 FORGE / HUB live rails | Planned |
 | 5 Multi-tenant productize | Planned |

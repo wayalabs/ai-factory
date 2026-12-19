@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticateOperator } from "./auth";
+import { authenticateLeadIntake, authenticateOperator } from "./auth";
 import { getFactoryStore, type FactoryStore } from "./store";
 
 export function jsonError(error: string, status: number) {
@@ -8,6 +8,14 @@ export function jsonError(error: string, status: number) {
 
 export function requireOperator(request: Request) {
   const auth = authenticateOperator(request);
+  if (!auth.ok) {
+    return { ok: false as const, response: jsonError(auth.error, auth.status) };
+  }
+  return { ok: true as const, actor: auth.actor };
+}
+
+export function requireLeadIntake(request: Request) {
+  const auth = authenticateLeadIntake(request);
   if (!auth.ok) {
     return { ok: false as const, response: jsonError(auth.error, auth.status) };
   }
