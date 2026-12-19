@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
-import {
-  getState,
-  resetState,
-  selectFactory,
-  startMission,
-  tick,
-} from "@/lib/engine/orchestrator";
+import { getState } from "@/lib/engine/orchestrator";
+import { authenticateOperator } from "@/lib/factory/auth";
 
 export async function GET() {
+  // Read-only snapshot of a fresh seed. Mutations live on the client session
+  // in sandbox mode; this endpoint no longer exposes process-wide writes.
   return NextResponse.json(getState());
 }
 
@@ -18,6 +15,11 @@ type ActionBody =
   | { action: "startMission"; missionId: string };
 
 export async function POST(request: Request) {
+  const auth = authenticateOperator(request);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   let body: ActionBody;
   try {
     body = (await request.json()) as ActionBody;
@@ -25,21 +27,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
+  // Guarded: even authenticated callers cannot mutate the process-wide
+  // sandbox singleton. Durable work goes through /api/factory/runs.
   switch (body.action) {
     case "tick":
-      return NextResponse.json(tick());
     case "reset":
-      return NextResponse.json(resetState());
     case "selectFactory":
-      if (!body.factoryId) {
-        return NextResponse.json({ error: "factoryId required" }, { status: 400 });
-      }
-      return NextResponse.json(selectFactory(body.factoryId));
     case "startMission":
-      if (!body.missionId) {
-        return NextResponse.json({ error: "missionId required" }, { status: 400 });
-      }
-      return NextResponse.json(startMission(body.missionId));
+      return NextResponse.json(
+        {
+          error:
+            "Process-wide sandbox mutation is retired. Use the client session in sandbox mode, or POST /api/factory/runs for durable shadow runs.",
+        },
+        { status: 410 },
+      );
     default:
       return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   }

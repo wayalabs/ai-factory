@@ -1,9 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET, POST } from "./route";
 import { resetState } from "@/lib/engine/orchestrator";
 
+const ADMIN_KEY = "test-factory-admin-key";
+
 beforeEach(() => {
   resetState();
+  process.env.FACTORY_ADMIN_KEY = ADMIN_KEY;
+});
+
+afterEach(() => {
+  delete process.env.FACTORY_ADMIN_KEY;
 });
 
 describe("GET /api/factory", () => {
@@ -17,7 +24,7 @@ describe("GET /api/factory", () => {
 });
 
 describe("POST /api/factory", () => {
-  it("ticks the simulation", async () => {
+  it("rejects unauthenticated mutations of process-wide state", async () => {
     const response = await POST(
       new Request("http://localhost/api/factory", {
         method: "POST",
@@ -25,45 +32,33 @@ describe("POST /api/factory", () => {
         body: JSON.stringify({ action: "tick" }),
       }),
     );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body.tick).toBe(1);
+    expect(response.status).toBe(401);
   });
 
-  it("starts a mission", async () => {
+  it("retires authenticated process-wide mutations", async () => {
     const response = await POST(
       new Request("http://localhost/api/factory", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "startMission", missionId: "ms-fl-batch" }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ADMIN_KEY}`,
+        },
+        body: JSON.stringify({ action: "tick" }),
       }),
     );
+    expect(response.status).toBe(410);
     const body = await response.json();
-    expect(body.missions.find((m: { id: string }) => m.id === "ms-fl-batch").status).toBe(
-      "active",
-    );
+    expect(body.error).toMatch(/retired/i);
   });
 
-  it("selects a factory", async () => {
+  it("rejects invalid JSON after auth", async () => {
     const response = await POST(
       new Request("http://localhost/api/factory", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "selectFactory",
-          factoryId: "fx-forge-line",
-        }),
-      }),
-    );
-    const body = await response.json();
-    expect(body.selectedFactoryId).toBe("fx-forge-line");
-  });
-
-  it("rejects invalid JSON", async () => {
-    const response = await POST(
-      new Request("http://localhost/api/factory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-factory-admin-key": ADMIN_KEY,
+        },
         body: "{",
       }),
     );
@@ -74,19 +69,11 @@ describe("POST /api/factory", () => {
     const response = await POST(
       new Request("http://localhost/api/factory", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ADMIN_KEY}`,
+        },
         body: JSON.stringify({ action: "explode" }),
-      }),
-    );
-    expect(response.status).toBe(400);
-  });
-
-  it("requires missionId for startMission", async () => {
-    const response = await POST(
-      new Request("http://localhost/api/factory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "startMission" }),
       }),
     );
     expect(response.status).toBe(400);
